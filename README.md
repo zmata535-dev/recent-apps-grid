@@ -1,6 +1,6 @@
-# RecentAppMenu
+# Recent Apps Menu Grid
 
-RecentAppMenu is a standalone Omarchy shell service that provides recent apps,
+Recent Apps Menu Grid is a standalone Omarchy shell service that provides recent apps,
 app search, workspace controls, launch, uninstall, and a command runner.
 
 ## Dependencies and app-library fallback
