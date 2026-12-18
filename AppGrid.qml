@@ -28,7 +28,13 @@ Item {
   property var apps: []
   property var recentEntryIds: []
   readonly property int recentLimit: 28
-  readonly property string recentAppsPath: Quickshell.env("HOME") + "/.config/omarchy/recent-app-menu-recent-apps.json"
+  property bool appsInitialized: false
+  property var searchIndex: []
+  property bool searchIndexStale: true
+  property var searchResultCache: ({})
+  property var searchResultCacheKeys: []
+  readonly property int searchResultCacheLimit: 8
+  readonly property string recentAppsPath: Quickshell.env("HOME") + "/.config/omarchy/qmenu-recent-apps.json"
 
   readonly property int iconSize: Math.round(56 * Style.fontScale)
   readonly property int labelHeight: Math.ceil(labelMetrics.height) * 2
@@ -113,7 +119,7 @@ Item {
     if (root.library && typeof root.library.refreshIcons === "function") root.library.refreshIcons()
     // The cells from last time are reused when nothing changed, so the grid
     // opens with its icons already drawn.
-    if (root.appsStale || root.filterText !== "" || root.apps.length === 0) {
+    if (root.appsStale || root.filterText !== "" || !root.appsInitialized) {
       root.filterText = ""
       root.rebuild()
     } else {
@@ -158,9 +164,125 @@ Item {
     else root.open()
   }
 
+  function clearSearchResultCache() {
+    root.searchResultCache = ({})
+    root.searchResultCacheKeys = []
+  }
+
+  function indexEntry(entry) {
+    var id = String((entry && entry.id) || "")
+    var name = root.entryName(entry)
+    var keywords = ""
+    try {
+      if (entry && entry.keywords && typeof entry.keywords.join === "function")
+        keywords = entry.keywords.join(" ")
+    } catch (e) {
+    }
+    var parts = [entry && entry.name, entry && entry.genericName, keywords, id]
+    var acronymWords = parts.join(" ")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[._:\\/\-]+/g, " ")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+    var acronym = ""
+    for (var i = 0; i < acronymWords.length; i++)
+      if (acronymWords[i]) acronym += acronymWords[i].charAt(0)
+
+    return {
+      entry: entry,
+      key: name.toLowerCase(),
+      name: name.toLowerCase(),
+      id: id.toLowerCase(),
+      searchText: [entry && entry.name, entry && entry.genericName, entry && entry.comment, keywords, id]
+        .join(" ").toLowerCase(),
+      acronym: acronym
+    }
+  }
+
+  function rebuildSearchIndex() {
+    var rows = root.library ? root.library.sortedEntries("") : []
+    root.searchIndex = rows.map(function(row) { return root.indexEntry(row.entry) })
+    root.searchIndexStale = false
+  }
+
+  function sortedRows(query) {
+    if (root.searchIndexStale) root.rebuildSearchIndex()
+
+    var normalized = String(query || "").trim().toLowerCase()
+    var key = "$" + normalized
+    if (Object.prototype.hasOwnProperty.call(root.searchResultCache, key)) {
+      var keys = root.searchResultCacheKeys.slice()
+      var index = keys.indexOf(key)
+      if (index >= 0) keys.splice(index, 1)
+      keys.push(key)
+      root.searchResultCacheKeys = keys
+      return root.searchResultCache[key]
+    }
+
+    var terms = normalized.split(/\s+/).filter(function(term) { return term.length > 0 })
+    var rows = []
+    for (var i = 0; i < root.searchIndex.length; i++) {
+      var item = root.searchIndex[i]
+      var matches = true
+      for (var j = 0; j < terms.length; j++) {
+        var term = terms[j]
+        if (item.name.indexOf(term) < 0 && item.id.indexOf(term) < 0
+            && item.searchText.indexOf(term) < 0
+            && (term.length > 5 || item.acronym.indexOf(term) < 0)) {
+          matches = false
+          break
+        }
+      }
+      if (!matches) continue
+
+      var score = 0
+      if (normalized) {
+        var directName = item.name.indexOf(normalized)
+        var directId = item.id.indexOf(normalized)
+        if (directName === 0) score = 10000 - item.name.length
+        else if (directId === 0) score = 9500 - item.id.length
+        else if (directName > 0) score = 8000 - directName * 10 - item.name.length
+        else if (directId > 0) score = 7600 - directId * 10 - item.id.length
+        else {
+          var hayIndex = item.searchText.indexOf(normalized)
+          if (hayIndex >= 0) score = 6000 - hayIndex
+          else {
+            var acronymIndex = item.acronym.indexOf(normalized)
+            if (acronymIndex === 0) score = 5000 - item.acronym.length
+            else if (acronymIndex > 0) score = 4600 - acronymIndex * 10 - item.acronym.length
+            else score = 4000 - item.name.length
+          }
+        }
+      }
+      rows.push({ entry: item.entry, score: score, key: item.key, name: item.name })
+    }
+
+    rows.sort(function(a, b) {
+      if (normalized && a.score !== b.score) return b.score - a.score
+      if (a.key < b.key) return -1
+      if (a.key > b.key) return 1
+      if (a.name < b.name) return -1
+      if (a.name > b.name) return 1
+      return 0
+    })
+
+    var cache = Object.assign({}, root.searchResultCache)
+    var nextKeys = root.searchResultCacheKeys.slice()
+    cache[key] = rows
+    nextKeys.push(key)
+    if (nextKeys.length > root.searchResultCacheLimit) {
+      var oldest = nextKeys.shift()
+      delete cache[oldest]
+    }
+    root.searchResultCache = cache
+    root.searchResultCacheKeys = nextKeys
+    return rows
+  }
+
   function rebuild() {
     root.appsStale = false
-    var rows = root.library ? root.library.sortedEntries(root.filterText) : []
+    root.appsInitialized = true
+    var rows = root.sortedRows(root.filterText)
     // A query is always a full app search. With an empty query, the initial
     // view intentionally contains only launch history until Show All is used.
     if (!root.filterText && !root.showAllApps) {
@@ -253,9 +375,11 @@ Item {
         if (id && id.length <= 256 && next.indexOf(id) < 0) next.push(id)
       }
     } catch (e) {
-      console.warn("RecentAppMenu history could not be read:", e)
+      console.warn("QMenu recent-app history could not be read:", e)
     }
+    var changed = JSON.stringify(next) !== JSON.stringify(root.recentEntryIds)
     root.recentEntryIds = next
+    if (changed) root.appsStale = true
     if (root.opened && !root.filterText && !root.showAllApps) root.rebuild()
   }
 
@@ -376,6 +500,8 @@ Item {
   Connections {
     target: root.library
     function onAppsChanged() {
+      root.searchIndexStale = true
+      root.clearSearchResultCache()
       if (root.opened) root.rebuild()
       else root.appsStale = true
     }
@@ -546,7 +672,7 @@ Item {
                 text: String(modelData)
                 // qs.Ui.Button uses `selected` for the active visual state;
                 // `highlighted` is not a property of that component and
-                // prevents the service from loading.
+                // prevents the entire QMenu service from loading.
                 selected: Number(modelData) === root.workspaceState.activeId
                 onClicked: root.focusWorkspace(modelData)
               }
@@ -615,7 +741,7 @@ Item {
                 fillMode: Image.PreserveAspectFit
                 // Loaded with the cell, from Qt's image cache after the first
                 // open, so icons do not pop in after the grid has appeared.
-                asynchronous: false
+                asynchronous: true
                 smooth: true
                 mipmap: true
               }
