@@ -33,8 +33,8 @@ Run `omarchy plugin update` without a plugin ID to update all git-managed plugin
 Open the app grid with:
 
 ```sh
-omarchy-shell zm.recent-app-menu open
+omarchy-shell io.github.zmata535-dev.recent-app-menu open
 ```
 
 The service also accepts `openApps`, `toggle`, and `close` on the
-`zm.recent-app-menu` IPC target.
+`io.github.zmata535-dev.recent-app-menu` IPC target.

@@ -15,7 +15,7 @@ Item {
   }
 
   IpcHandler {
-    target: "zm.recent-app-menu"
+    target: "io.github.zmata535-dev.recent-app-menu"
 
     function open(): void { appGrid.open() }
     function openApps(): void { appGrid.open() }
